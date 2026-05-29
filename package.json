@@ -1,0 +1,13 @@
+{
+  "name": "pi-gastown",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Pi package: Gas Town status footer + status panel (proof of concept replacement for tmux status line)",
+  "keywords": ["pi-package", "pi-gastown", "gastown", "footer", "status"],
+  "pi": {
+    "extensions": [
+      "./extensions/pi-gastown.ts"
+    ]
+  }
+}
