@@ -3,8 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Pi package: Gas Town status footer + status panel (proof of concept replacement for tmux status line)",
-  "keywords": ["pi-package", "pi-gastown", "gastown", "footer", "status"],
+  "description": "Pi package: Gas Town integration — prime/steer orchestration + rig-status footer, panel, and gt CLI proxy",
+  "keywords": ["pi-package", "pi-gastown", "gastown", "orchestration", "footer", "status"],
   "pi": {
     "extensions": [
       "./extensions/pi-gastown.ts"

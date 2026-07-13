@@ -1,5 +1,12 @@
 /**
- * pi-gastown — POC Gas Town integration for pi.
+ * pi-gastown — Gas Town integration for pi.
+ *
+ * Two halves:
+ *  1. Orchestration (runs everywhere, incl. inside tmux rigs where workers
+ *     live): primes/steers the session from `gt prime --hook`, injects
+ *     `gt mail`, and records costs on shutdown for autonomous roles.
+ *  2. UI (skipped inside tmux, which pi-gastown's footer is meant to replace):
+ *     rig-status footer, `/gt` CLI proxy, and the `/gt:panel` overlay.
  *
  * Modes:
  *   --gt                    General / global gastown info (default).
@@ -9,6 +16,10 @@
  *                           `gt status-line` (with GT_ROLE=mayor + GT_TOWN_SOCKET
  *                           auto-detected from /tmp/tmux-<uid>/gt-*).
  *   PI_GASTOWN=1 env, or cwd inside a gastown workspace → same as --gt.
+ *
+ * Env:
+ *   GT_ROLE=polecat|witness|refinery|deacon   enable autonomous-role hooks.
+ *   GASTOWN_DEBUG=1                            opt-in [gastown] logging.
  *
  * Slash commands:
  *   /gt <subcommand> [args]    Proxy any `gt` CLI subcommand. Output rendered
@@ -29,6 +40,29 @@ const EXEC_TIMEOUT_MS = 6_000;
 const CACHE_PATH = join(homedir(), ".cache", "pi-gastown", "workspaces.json");
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const GASTOWN_MESSAGE_TYPE = "pi-gastown";
+const AUTONOMOUS_ROLES = new Set(["polecat", "witness", "refinery", "deacon"]);
+const GT_ROLE = (process.env.GT_ROLE || "").toLowerCase();
+const GASTOWN_DEBUG = process.env.GASTOWN_DEBUG === "1";
+// ponytail: role/debug come from env only; the module's per-hook config
+// toggles were dropped — role gating + empty-prime no-op already self-limit.
+
+function gtLog(...args: unknown[]): void {
+  if (GASTOWN_DEBUG) console.error("[gastown]", ...args);
+}
+
+function isAutonomousRole(role: string): boolean {
+  return AUTONOMOUS_ROLES.has(role.toLowerCase());
+}
+
+// Detached fire-and-forget spawn — returns immediately, child lives on.
+function spawnDetached(cmd: string, args: string[]): void {
+  try {
+    const child = spawn(cmd, args, { detached: true, stdio: "ignore" });
+    child.unref();
+  } catch {
+    // ignore
+  }
+}
 
 type Rig = {
   name: string;
@@ -374,9 +408,75 @@ async function gtCompletions(argumentPrefix: string): Promise<AutocompleteItem[]
   });
 }
 
+async function gtPrime(): Promise<string> {
+  const res = await safeExec("gt", ["prime", "--hook"]);
+  return res?.stdout?.trim() ? res.stdout : "";
+}
+
+async function gtMailCheck(): Promise<string> {
+  const res = await safeExec("gt", ["mail", "check", "--inject"]);
+  return res?.stdout?.trim() ? res.stdout : "";
+}
+
 export default function (pi: ExtensionAPI) {
-  // Skip loading entirely when running inside tmux — pi-gastown is meant
-  // to replace tmux's status line, so it has nothing to do here.
+  // --- Gastown orchestration: prime/steer + autonomous-role hooks. Runs
+  // everywhere, incl. inside tmux rigs where workers live, so it must be
+  // registered before the TMUX early-return below. safeExec returns null
+  // when `gt` is missing, so gtPrime()/gtMailCheck() no-op off-gastown. ---
+  let lastPrimeText = "";
+  let cachedMail: { text: string; at: number } | null = null;
+  const MAIL_CACHE_MS = 5000;
+  const getMail = async (): Promise<string> => {
+    if (cachedMail && Date.now() - cachedMail.at < MAIL_CACHE_MS) return cachedMail.text;
+    const text = await gtMailCheck();
+    cachedMail = { text, at: Date.now() };
+    return text;
+  };
+
+  pi.on("session_start", async (_event, ctx) => {
+    const cwd = (typeof (ctx as any).cwd === "function" ? (ctx as any).cwd() : (ctx as any).cwd) ?? process.cwd();
+    if (!isGastownWorkspace(cwd) && !isAutonomousRole(GT_ROLE)) return;
+    const primeText = await gtPrime();
+    if (!primeText) return;
+    const mailText = await getMail();
+    const content = mailText ? `${primeText}\n\n${mailText}` : primeText;
+    if (content === lastPrimeText) {
+      gtLog("session_start: duplicate prime, skipping");
+      return;
+    }
+    lastPrimeText = content;
+    pi.sendMessage(
+      { customType: GASTOWN_MESSAGE_TYPE, content, display: true },
+      { deliverAs: "steer", triggerTurn: true },
+    );
+  });
+
+  pi.on("before_agent_start", async () => {
+    if (!isAutonomousRole(GT_ROLE)) return undefined;
+    const mailText = await getMail();
+    if (!mailText) return undefined;
+    return { message: { customType: GASTOWN_MESSAGE_TYPE, content: mailText, display: true } };
+  });
+
+  pi.on("session_compact", async () => {
+    const primeText = await gtPrime();
+    if (!primeText) return;
+    pi.sendMessage(
+      { customType: GASTOWN_MESSAGE_TYPE, content: primeText, display: true },
+      { deliverAs: "followUp", triggerTurn: true },
+    );
+  });
+
+  pi.on("session_shutdown", async (_event, ctx) => {
+    if (!isAutonomousRole(GT_ROLE)) return;
+    const sessionId = (ctx as any).sessionManager?.getSessionId?.();
+    if (!sessionId) return;
+    // Fire-and-forget so shutdown doesn't block on gt.
+    spawnDetached("gt", ["costs", "record", "--session", sessionId]);
+  });
+
+  // --- UI/footer below: pi-gastown replaces tmux's status line, so it has
+  // nothing to render inside tmux. Orchestration above already ran. ---
   if (process.env.TMUX) {
     return;
   }
